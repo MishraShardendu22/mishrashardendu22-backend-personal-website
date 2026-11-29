@@ -34,8 +34,8 @@ type Group struct {
 const (
 	siteName    = "Portfolio API"
 	siteOwner   = "Shardendu Mishra"
-	portfolio   = "https://mishrashardendu22.is-a.dev"
-	blog        = "https://blogs.mishrashardendu22.is-a.dev"
+	portfolio   = "https://mishrashardendu22.dev"
+	blog        = "https://blog.mishrashardendu22.dev"
 	systemsLab  = "https://github.mishrashardendu22.is-a.dev"
 	sourceRepo  = "https://github.com/MishraShardendu22/MishraShardendu22-Backend-PersonalWebsite"
 	description = "Read-only content API behind the Shardendu Mishra portfolio: projects, experiences, skills, certifications, volunteer work, timeline, search and public developer statistics."

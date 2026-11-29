@@ -131,6 +131,20 @@ The application uses environment variables for configuration:
 | `ADMIN_PASS` | - | Admin authentication password |
 | `JWT_SECRET` | - | JWT signing secret |
 
+### CORS in production (Render)
+
+`CORS_ALLOW_ORIGINS` defaults to `*` and takes a comma-separated list of origins. On Render, set it to an explicit list. Since the move to the owned `.dev` domain (2026-11-29) the list must include the new origins:
+
+- `https://mishrashardendu22.dev`
+- `https://www.mishrashardendu22.dev`
+- `https://admin.mishrashardendu22.dev`
+
+Keep the old `is-a.dev` origins (for example `https://mishrashardendu22.is-a.dev` and `https://admin.mishrashardendu22.is-a.dev`) next to the new ones until their redirects are confirmed; add the new origins, do not replace the old ones. Example value:
+
+```env
+CORS_ALLOW_ORIGINS=https://mishrashardendu22.dev,https://www.mishrashardendu22.dev,https://admin.mishrashardendu22.dev,https://mishrashardendu22.is-a.dev,https://admin.mishrashardendu22.is-a.dev
+```
+
 ## API Endpoints
 
 ### Authentication
