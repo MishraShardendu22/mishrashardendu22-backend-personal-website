@@ -48,7 +48,7 @@ func fetchRepos(token, user string) ([]RepoInfo, error) {
 
 func FetchLeetCodeData(c *fiber.Ctx) error {
 	query := `{
-		matchedUser(username: "ShardenduMishra22") {
+		matchedUser(username: "MishraShardendu22") {
 			profile {
 				realName
 				userAvatar
