@@ -37,6 +37,7 @@ const (
 	portfolio   = "https://mishrashardendu22.dev"
 	blog        = "https://blog.mishrashardendu22.dev"
 	systemsLab  = "https://github.mishrashardendu22.is-a.dev"
+	youtube     = "https://www.youtube.com/@mishrashardendu22"
 	sourceRepo  = "https://github.com/MishraShardendu22/MishraShardendu22-Backend-PersonalWebsite"
 	description = "Read-only content API behind the Shardendu Mishra portfolio: projects, experiences, skills, certifications, volunteer work, timeline, search and public developer statistics."
 )
@@ -321,6 +322,7 @@ func footer() string {
 		`<a href="` + portfolio + `" rel="noopener">Shardendu Mishra</a>` +
 		`<a href="` + blog + `" rel="noopener">Engineering Notes</a>` +
 		`<a href="` + systemsLab + `" rel="noopener">Systems Lab</a>` +
+		`<a href="` + youtube + `" rel="noopener" target="_blank">YouTube</a>` +
 		`<a href="` + portfolio + `/links" rel="noopener">All links</a></nav>` +
 		`<nav class="footcol" aria-label="This service"><h2>This service</h2>` +
 		`<a href="/">Status</a><a href="/api/test123">Health probe</a>` +
