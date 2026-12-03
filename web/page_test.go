@@ -18,6 +18,7 @@ func TestStatusPageRendersShellAndGroups(t *testing.T) {
 		"production",
 		"go1.25.0",
 		"<footer>",
+		`<a href="https://www.youtube.com/@mishrashardendu22" rel="noopener" target="_blank">YouTube</a>`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status page is missing %q", want)
