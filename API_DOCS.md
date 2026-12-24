@@ -91,6 +91,24 @@ Authorization: Bearer <your_jwt_token>
 }
 ```
 
+## Content Review API
+
+Drafts of social posts wait here until the owner approves, denies or asks for a change on the admin site (`/admin/content`). The routes exist only when `JWT_SECRET` and `ADMIN_PASS` are both set.
+
+### Owner (admin login, JWT)
+- **GET** `/api/review/posts` - Every post on the desk with its current status
+- **PUT** `/api/review/posts/:id/decision` - Body `{"status": "approved|denied|changes|pending", "comment": "...", "revision": "..."}`. Returns 409 when the post changed after it was opened. A decision counts only for the revision it was made on.
+
+### Sync client (`X-Review-Key` header)
+- **GET** `/api/review/decisions` - Status, comment and history per post
+- **POST** `/api/review/sync` - Add or update up to 100 posts. Never touches decisions
+- **POST** `/api/review/remove` - Body `{"ids": [...]}`. Removes finished posts and media nothing uses any more
+- **POST** `/api/review/media/missing` - Body `{"hashes": [...]}`. Which files still need an upload
+- **PUT** `/api/review/media/:hash` - Raw image or MP4, up to 4 MB, stored under its SHA-256
+
+### No login
+- **GET** `/api/review/media/:hash` - The file. An `<img>` cannot send a token, so the unguessable hash is the address. Only the signed-in list shows it
+
 ## Design Decisions
 
 ### Why No Delete for Experience?
@@ -118,6 +136,8 @@ All endpoints return standardized error responses:
 - `ADMIN_PASS`: Admin password for authentication
 - `MONGODB_URI`: MongoDB connection string
 - `DB_NAME`: Database name
+- `CORS_ALLOW_ORIGINS`: Comma-separated sites that may call the API. The owner's `.dev` sites are always allowed
+- `REVIEW_KEY_SHA256` (optional): SHA-256 of the key the content sync client sends. Overrides the built-in digest
 
 ## Testing the API
 

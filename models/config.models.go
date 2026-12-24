@@ -11,6 +11,7 @@ type Config struct {
 	DbName           string
 	AdminPass        string
 	JWT_SECRET       string
+	ReviewKeyHash    string
 }
 
 type TestModel struct {

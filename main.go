@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MishraShardendu22/database"
+	"github.com/MishraShardendu22/middleware"
 	"github.com/MishraShardendu22/models"
 	"github.com/MishraShardendu22/route"
 	"github.com/MishraShardendu22/util"
@@ -24,6 +25,11 @@ import (
 	"github.com/joho/godotenv"
 )
 
+// defaultReviewKeySHA256 is the SHA-256 of the key the owner's content tools use
+// to put drafts on the review desk. It is a digest of 256 random bits, not a
+// secret: it can check the key but not produce it. REVIEW_KEY_SHA256 overrides it.
+const defaultReviewKeySHA256 = "2dc94358ded0a2cb0231b2c051d7c4b70414054134d011ff7d9a10ecc41a51c6"
+
 func loadConfig() *models.Config {
 	config := &models.Config{
 		Port:             util.GetEnv("PORT", "5000"),
@@ -34,6 +40,7 @@ func loadConfig() *models.Config {
 		DbName:           util.GetEnv("DB_NAME", "test"),
 		AdminPass:        util.GetEnv("ADMIN_PASS", ""),
 		JWT_SECRET:       util.GetEnv("JWT_SECRET", ""),
+		ReviewKeyHash:    util.GetEnv("REVIEW_KEY_SHA256", defaultReviewKeySHA256),
 	}
 	return config
 }
@@ -74,7 +81,7 @@ func setupMiddleware(app *fiber.App, config *models.Config) {
 	}))
 
 	app.Use(cors.New(cors.Config{
-		AllowOrigins:  config.CorsAllowOrigins,
+		AllowOrigins:  util.AllowedOrigins(config.CorsAllowOrigins),
 		AllowMethods:  "GET,POST,PUT,PATCH,DELETE,OPTIONS",
 		AllowHeaders:  "Origin, Content-Type, Accept, Authorization",
 		ExposeHeaders: "Content-Length",
@@ -90,6 +97,7 @@ func setupMiddleware(app *fiber.App, config *models.Config) {
 	// Global rate limiter - applies to all routes
 	// Limits requests per IP address to prevent abuse
 	app.Use(limiter.New(limiter.Config{
+		Next:       middleware.SkipReviewLimit(config.ReviewKeyHash),
 		Max:        100,             // Maximum number of requests
 		Expiration: 1 * time.Minute, // Time window
 		KeyGenerator: func(c *fiber.Ctx) string {
@@ -209,6 +217,9 @@ func wantsHTML(c *fiber.Ctx) bool {
 }
 
 func SetUpRoutes(app *fiber.App, logger *slog.Logger, config *models.Config) {
+	// Before the groups below, whose limiters apply to everything under /api.
+	route.SetupReviewRoutes(app.Group("/api"), database.MongoReviewStore{}, config)
+
 	crudGroup := app.Group("/api", util.SetupCRUDAPILimiter(logger))
 	route.SetupSearchRoutes(crudGroup)
 
