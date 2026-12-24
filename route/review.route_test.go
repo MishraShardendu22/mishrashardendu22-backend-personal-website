@@ -6,11 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -51,13 +53,17 @@ func (m *memoryStore) Posts(context.Context) ([]models.ReviewPost, error) {
 	return out, nil
 }
 
-func (m *memoryStore) Decide(_ context.Context, id string, d models.ReviewDecision) error {
+func (m *memoryStore) Decide(_ context.Context, id string, d models.ReviewDecision, seen *models.ReviewSeen) error {
 	id = strings.Clone(id)
 	p, ok := m.posts[id]
 	if !ok {
 		return database.ErrReviewNotFound
 	}
-	if p.Revision != d.Revision {
+	var at time.Time
+	if p.Decision != nil {
+		at = p.Decision.DecidedAt
+	}
+	if p.Revision != d.Revision || (seen != nil && !seen.At.Equal(at)) {
 		return database.ErrReviewStale
 	}
 	p.Decision, p.History = &d, append(p.History, d)
@@ -164,6 +170,11 @@ func (d desk) owner(method, path string, body any) (int, map[string]any) {
 func (d desk) client(method, path string, body any, headers ...string) (int, map[string]any) {
 	code, out, _, _ := d.call(method, path, body, append([]string{middleware.ReviewKeyHeader, testReviewKey}, headers...)...)
 	return code, out
+}
+
+// media is the address of a file, with the pass that comes with the list.
+func (d desk) media(hash string) string {
+	return "/media/" + hash + "?t=" + middleware.ReviewMediaToken(testJWTSecret, time.Now())
 }
 
 func (d desk) want(what string, got, want int) {
@@ -299,17 +310,17 @@ func TestReviewMedia(t *testing.T) {
 				{"bytes=5-2", "0123456789", "", 200},
 				{"nonsense", "0123456789", "", 200},
 			} {
-				code, _, res, raw := d.call("GET", "/media/"+hash, nil, "Range", tc.header)
+				code, _, res, raw := d.call("GET", d.media(hash), nil, "Range", tc.header)
 				if code != tc.code || string(raw) != tc.body || res.Header.Get("Content-Range") != tc.contentRange {
 					t.Errorf("Range %q: %d %q %q", tc.header, code, raw, res.Header.Get("Content-Range"))
 				}
 			}
-			code, _, _, _ = d.call("GET", "/media/"+digest([]byte("other")), nil)
+			code, _, _, _ = d.call("GET", d.media(digest([]byte("other"))), nil)
 			d.want("unknown media", code, 404)
 
 			// A file uploaded a moment ago survives a cleanup even with no post yet.
 			d.client("POST", "/remove", map[string]any{"ids": []string{}})
-			code, _, _, _ = d.call("GET", "/media/"+hash, nil)
+			code, _, _, _ = d.call("GET", d.media(hash), nil)
 			d.want("fresh media after cleanup", code, 200)
 		})
 	}
@@ -354,13 +365,82 @@ func TestReviewAccess(t *testing.T) {
 	}
 }
 
+func TestReviewLateAnswerLoses(t *testing.T) {
+	for name, store := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			d := newDesk(t, store, testConfig())
+			d.client("POST", "/sync", map[string]any{"posts": []any{post("D1-IG", "r1")}})
+			answer := func(status, previous string) (int, string) {
+				code, out := d.owner("PUT", "/posts/D1-IG/decision", map[string]string{"status": status, "revision": "r1", "previous": previous})
+				if code != 200 {
+					return code, ""
+				}
+				time.Sleep(2 * time.Millisecond) // answers are told apart by the millisecond
+				return code, out["data"].(map[string]any)["decided_at"].(string)
+			}
+			code, first := answer("approved", "")
+			d.want("the first answer", code, 200)
+			code, second := answer("pending", first)
+			d.want("undo", code, 200)
+			code, _ = answer("denied", second)
+			d.want("deny", code, 200)
+
+			for what, previous := range map[string]string{"sent before any answer": "", "sent after the first": first} {
+				code, _ = answer("approved", previous)
+				d.want("a late approve "+what, code, 409)
+			}
+			code, _ = answer("approved", "yesterday")
+			d.want("a bad time", code, 400)
+			_, out := d.owner("GET", "/posts", nil)
+			if p := onlyPost(t, out); p["status"] != "denied" {
+				t.Fatalf("the last answer did not stay: %v", p["status"])
+			}
+		})
+	}
+}
+
+func TestReviewMediaNeedsPass(t *testing.T) {
+	file := []byte("a draft picture")
+	hash := digest(file)
+	store := &memoryStore{posts: map[string]models.ReviewPost{}, media: map[string]models.ReviewMediaFile{hash: {Hash: hash, Type: "image/png", Data: file}}}
+	d := newDesk(t, store, testConfig())
+
+	_, out := d.owner("GET", "/posts", nil)
+	pass := out["data"].(map[string]any)["media_token"].(string)
+	now := time.Now()
+	stamp, signature, _ := strings.Cut(pass, ".")
+	later, _ := strconv.ParseInt(stamp, 10, 64)
+
+	for what, tc := range map[string]struct {
+		pass string
+		code int
+	}{
+		"the pass from the list":    {pass, 200},
+		"yesterday's pass":          {middleware.ReviewMediaToken(testJWTSecret, now.Add(-24*time.Hour)), 200},
+		"no pass":                   {"", 401},
+		"an old pass":               {middleware.ReviewMediaToken(testJWTSecret, now.Add(-72*time.Hour)), 401},
+		"a pass with another key":   {middleware.ReviewMediaToken("another secret", now), 401},
+		"a pass with a longer life": {fmt.Sprintf("%d.%s", later+86400, signature), 401},
+		"no signature":              {stamp, 401},
+		"nonsense":                  {"x.y", 401},
+	} {
+		code, _, _, raw := d.call("GET", "/media/"+hash+"?t="+tc.pass, nil)
+		d.want(what, code, tc.code)
+		if (code == 200) != (string(raw) == string(file)) {
+			t.Errorf("%s: status %d came with %q", what, code, raw)
+		}
+	}
+	code, _, _, _ := d.call("GET", "/media/"+hash, nil, middleware.ReviewKeyHeader, testReviewKey)
+	d.want("the sync client", code, 200)
+}
+
 func TestReviewRateLimit(t *testing.T) {
 	store := &memoryStore{posts: map[string]models.ReviewPost{}, media: map[string]models.ReviewMediaFile{}}
 	d := newDesk(t, store, testConfig())
 	for range 60 {
 		code, _ := d.client("GET", "/decisions", nil)
 		d.want("sync client", code, 200)
-		code, _, _, _ = d.call("GET", "/media/"+digest([]byte("x")), nil)
+		code, _, _, _ = d.call("GET", d.media(digest([]byte("x"))), nil)
 		d.want("image read", code, 404)
 	}
 	last := 0

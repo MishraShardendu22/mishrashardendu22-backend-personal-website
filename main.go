@@ -94,15 +94,22 @@ func setupMiddleware(app *fiber.App, config *models.Config) {
 		TimeZone:   "Local",
 	}))
 
+	// Nobody sends packed bodies here, and a small one can unpack to more memory
+	// than the server has.
+	app.Use(func(c *fiber.Ctx) error {
+		if c.Get(fiber.HeaderContentEncoding) != "" {
+			return util.ResponseAPI(c, fiber.StatusUnsupportedMediaType, "Send the body without compression", nil, "")
+		}
+		return c.Next()
+	})
+
 	// Global rate limiter - applies to all routes
 	// Limits requests per IP address to prevent abuse
 	app.Use(limiter.New(limiter.Config{
-		Next:       middleware.SkipReviewLimit(config.ReviewKeyHash),
-		Max:        100,             // Maximum number of requests
-		Expiration: 1 * time.Minute, // Time window
-		KeyGenerator: func(c *fiber.Ctx) string {
-			return c.IP() // Rate limit by IP address
-		},
+		Next:         middleware.SkipReviewLimit(config.ReviewKeyHash),
+		Max:          100,             // Maximum number of requests
+		Expiration:   1 * time.Minute, // Time window
+		KeyGenerator: util.ClientIP,
 		LimitReached: func(c *fiber.Ctx) error {
 			return util.ResponseAPI(c, fiber.StatusTooManyRequests,
 				"Too many requests from this IP. Please try again later.",

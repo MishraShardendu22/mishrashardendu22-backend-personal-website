@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/MishraShardendu22/database"
+	"github.com/MishraShardendu22/middleware"
 	"github.com/MishraShardendu22/models"
 	"github.com/MishraShardendu22/util"
 	"github.com/gofiber/fiber/v2"
@@ -38,7 +39,7 @@ var (
 // ReviewStore is the storage the review desk needs.
 type ReviewStore interface {
 	Posts(ctx context.Context) ([]models.ReviewPost, error)
-	Decide(ctx context.Context, id string, d models.ReviewDecision) error
+	Decide(ctx context.Context, id string, d models.ReviewDecision, seen *models.ReviewSeen) error
 	Save(ctx context.Context, posts []models.ReviewPost) error
 	Remove(ctx context.Context, ids []string) (int64, error)
 	MissingMedia(ctx context.Context, hashes []string) ([]string, error)
@@ -49,6 +50,8 @@ type ReviewStore interface {
 
 type ReviewController struct {
 	Store ReviewStore
+	// Secret signs the media pass that comes with the list.
+	Secret string
 }
 
 type reviewPostView struct {
@@ -79,7 +82,10 @@ func (r ReviewController) List(c *fiber.Ctx) error {
 		out[i] = reviewPostView{ReviewPost: p, Status: p.Status()}
 	}
 	c.Set(fiber.HeaderCacheControl, "no-store")
-	return util.ResponseAPI(c, fiber.StatusOK, "Review posts fetched successfully", fiber.Map{"posts": out}, "")
+	return util.ResponseAPI(c, fiber.StatusOK, "Review posts fetched successfully", fiber.Map{
+		"posts":       out,
+		"media_token": middleware.ReviewMediaToken(r.Secret, time.Now()),
+	}, "")
 }
 
 func (r ReviewController) Decide(c *fiber.Ctx) error {
@@ -88,6 +94,8 @@ func (r ReviewController) Decide(c *fiber.Ctx) error {
 		Status   string `json:"status"`
 		Comment  string `json:"comment"`
 		Revision string `json:"revision"`
+		// Previous is the decided_at of the answer on screen, or "" for none.
+		Previous *string `json:"previous"`
 	}
 	if !reviewIDPattern.MatchString(id) || c.BodyParser(&req) != nil || req.Revision == "" {
 		return util.ResponseAPI(c, fiber.StatusBadRequest, "Invalid request body", nil, "")
@@ -106,6 +114,18 @@ func (r ReviewController) Decide(c *fiber.Ctx) error {
 		return util.ResponseAPI(c, fiber.StatusBadRequest, fmt.Sprintf("The note is longer than %d characters", reviewMaxComment), nil, "")
 	}
 
+	var seen *models.ReviewSeen
+	if req.Previous != nil {
+		seen = &models.ReviewSeen{}
+		if *req.Previous != "" {
+			at, err := time.Parse(time.RFC3339, *req.Previous)
+			if err != nil {
+				return util.ResponseAPI(c, fiber.StatusBadRequest, "previous must be a time or empty", nil, "")
+			}
+			seen.At = at.UTC()
+		}
+	}
+
 	d := models.ReviewDecision{
 		Status:    req.Status,
 		Comment:   req.Comment,
@@ -114,11 +134,11 @@ func (r ReviewController) Decide(c *fiber.Ctx) error {
 	}
 	ctx, cancel := reviewContext(c)
 	defer cancel()
-	switch err := r.Store.Decide(ctx, id, d); {
+	switch err := r.Store.Decide(ctx, id, d, seen); {
 	case errors.Is(err, database.ErrReviewNotFound):
 		return util.ResponseAPI(c, fiber.StatusNotFound, "This post is no longer on the review desk", nil, "")
 	case errors.Is(err, database.ErrReviewStale):
-		return util.ResponseAPI(c, fiber.StatusConflict, "This post was updated while you had it open. Reload and look again", nil, "")
+		return util.ResponseAPI(c, fiber.StatusConflict, "This post or its answer changed while you had it open. Reload and look again", nil, "")
 	case err != nil:
 		return reviewFail(c, err)
 	}
@@ -239,8 +259,7 @@ func (r ReviewController) PutMedia(c *fiber.Ctx) error {
 	return util.ResponseAPI(c, fiber.StatusCreated, "Media saved", nil, "")
 }
 
-// GetMedia needs no token, because an <img> cannot send one. The address is the
-// SHA-256 of the file, which only the signed-in list reveals.
+// GetMedia sends one draft picture or video. ReviewMediaMiddleware guards it.
 func (r ReviewController) GetMedia(c *fiber.Ctx) error {
 	hash := c.Params("hash")
 	if !reviewHashPattern.MatchString(hash) {

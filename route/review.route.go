@@ -7,6 +7,7 @@ import (
 	"github.com/MishraShardendu22/controller"
 	"github.com/MishraShardendu22/middleware"
 	"github.com/MishraShardendu22/models"
+	"github.com/MishraShardendu22/util"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/limiter"
 )
@@ -21,13 +22,13 @@ func SetupReviewRoutes(router fiber.Router, store controller.ReviewStore, config
 		slog.Warn("review desk is off: JWT_SECRET and ADMIN_PASS must both be set")
 		return
 	}
-	r := controller.ReviewController{Store: store}
+	r := controller.ReviewController{Store: store, Secret: config.JWT_SECRET}
 	owner := middleware.JWTMiddleware(config.JWT_SECRET)
 	client := middleware.ReviewKeyMiddleware(config.ReviewKeyHash)
-	mediaLimit := limiter.New(limiter.Config{Max: 1500, Expiration: time.Minute})
+	mediaLimit := limiter.New(limiter.Config{Max: 1500, Expiration: time.Minute, KeyGenerator: util.ClientIP})
 
 	g := router.Group("/review")
-	g.Get("/media/:hash", mediaLimit, r.GetMedia)
+	g.Get("/media/:hash", mediaLimit, middleware.ReviewMediaMiddleware(config.JWT_SECRET, config.ReviewKeyHash), r.GetMedia)
 
 	g.Get("/posts", owner, r.List)
 	g.Put("/posts/:id/decision", owner, r.Decide)

@@ -22,6 +22,7 @@ type ReviewMedia struct {
 	Alt    string `bson:"alt,omitempty" json:"alt,omitempty"`
 	Width  int    `bson:"width" json:"width"`
 	Height int    `bson:"height" json:"height"`
+	Part   int    `bson:"part,omitempty" json:"part,omitempty"` // which post of a thread shows it, from 0
 }
 
 type ReviewText struct {
@@ -47,6 +48,7 @@ type ReviewContent struct {
 	MediaState  string        `bson:"media_state" json:"media_state"` // final, storyboard, missing or none
 	MediaNote   string        `bson:"media_note" json:"media_note"`
 	Needs       string        `bson:"needs" json:"needs"`
+	Unfinished  string        `bson:"unfinished" json:"unfinished"` // why the post is not done yet, or empty
 	Questions   []string      `bson:"questions" json:"questions"`
 	ChatYes     string        `bson:"chat_yes" json:"chat_yes"`
 	Revision    string        `bson:"revision" json:"revision"`
@@ -58,6 +60,10 @@ type ReviewDecision struct {
 	Revision  string    `bson:"revision" json:"revision"`
 	DecidedAt time.Time `bson:"decided_at" json:"decided_at"`
 }
+
+// ReviewSeen is the answer the owner had on screen when they gave a new one. At
+// is zero when there was none. Nil means the caller does not say.
+type ReviewSeen struct{ At time.Time }
 
 type ReviewPost struct {
 	ID            string `bson:"_id" json:"id"`

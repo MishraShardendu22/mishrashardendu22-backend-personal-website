@@ -39,10 +39,17 @@ func (s MongoReviewStore) Posts(ctx context.Context) ([]models.ReviewPost, error
 }
 
 // Decide stores the owner's answer only if the post is still the version they
-// looked at. Both happen in one update, so a sync in between cannot slip in.
-func (s MongoReviewStore) Decide(ctx context.Context, id string, d models.ReviewDecision) error {
+// looked at, and still has the answer they saw. So an old request that arrives
+// late cannot replace a newer answer. It is one update, so nothing can slip in.
+func (s MongoReviewStore) Decide(ctx context.Context, id string, d models.ReviewDecision, seen *models.ReviewSeen) error {
+	filter := bson.M{"_id": id, "revision": d.Revision}
+	if seen != nil && seen.At.IsZero() {
+		filter["decision"] = nil
+	} else if seen != nil {
+		filter["decision.decided_at"] = seen.At
+	}
 	res, err := s.posts().UpdateOne(ctx,
-		bson.M{"_id": id, "revision": d.Revision},
+		filter,
 		bson.M{
 			"$set":  bson.M{"decision": d},
 			"$push": bson.M{"history": bson.M{"$each": bson.A{d}, "$slice": -50}},

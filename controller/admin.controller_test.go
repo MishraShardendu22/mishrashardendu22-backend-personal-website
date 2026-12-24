@@ -150,6 +150,62 @@ func TestAdminController(t *testing.T) {
 		}
 	})
 
+	login := func(mt *mtest.T, user models.User) (int, string) {
+		mgmClient, mgmDB, mgmConfig = mt.Client, mt.DB, &mgm.Config{CtxTimeout: 10 * time.Second}
+		app := fiber.New()
+		app.Post("/admin", func(c *fiber.Ctx) error { return AdminRegisterAndLogin(c, "admin123", "jwtsecret") })
+		body, _ := json.Marshal(user)
+		req := httptest.NewRequest("POST", "/admin", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req, 10000)
+		if err != nil {
+			mt.Fatalf("failed to run app test: %v", err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(raw)
+	}
+	stranger := models.User{AdminPass: "admin123", Email: "new@example.com", Password: "testpass"}
+	found := func(rows ...bson.D) bson.D {
+		return mtest.CreateCursorResponse(0, "test_db.users", mtest.FirstBatch, rows...)
+	}
+
+	mt.Run("AdminRegisterAndLogin - An unknown email is not a new admin", func(mt *mtest.T) {
+		mt.AddMockResponses(found(), found(bson.D{{Key: "n", Value: 1}}))
+		if code, body := login(mt, stranger); code != fiber.StatusUnauthorized {
+			mt.Errorf("expected status 401, got %d: %s", code, body)
+		}
+	})
+
+	mt.Run("AdminRegisterAndLogin - The first account can be created", func(mt *mtest.T) {
+		mt.AddMockResponses(found(), found(), mtest.CreateSuccessResponse())
+		if code, body := login(mt, stranger); code != fiber.StatusCreated {
+			mt.Errorf("expected status 201, got %d: %s", code, body)
+		}
+	})
+
+	mt.Run("AdminRegisterAndLogin - A database error does not create an account", func(mt *mtest.T) {
+		mt.AddMockResponses(mtest.CreateCommandErrorResponse(mtest.CommandError{Code: 1, Message: "down"}))
+		if code, body := login(mt, stranger); code != fiber.StatusInternalServerError {
+			mt.Errorf("expected status 500, got %d: %s", code, body)
+		}
+	})
+
+	mt.Run("AdminRegisterAndLogin - The answer never holds the password hash", func(mt *mtest.T) {
+		hash := util.HashPassword("testpass")
+		row := bson.D{{Key: "_id", Value: primitive.NewObjectID()}, {Key: "email", Value: "new@example.com"}, {Key: "password", Value: hash}}
+		mt.AddMockResponses(found(row))
+		code, body := login(mt, stranger)
+		if code != fiber.StatusAccepted || bytes.Contains([]byte(body), []byte("$2a$")) {
+			mt.Errorf("status %d, body %s", code, body)
+		}
+		mt.AddMockResponses(found(row))
+		wrong := stranger
+		wrong.Password = "nope"
+		if code, _ := login(mt, wrong); code != fiber.StatusUnauthorized {
+			mt.Errorf("wrong password: got %d", code)
+		}
+	})
+
 	mt.Run("AdminGet - Unauthorized", func(mt *mtest.T) {
 		mgmClient = mt.Client
 		mgmDB = mt.DB

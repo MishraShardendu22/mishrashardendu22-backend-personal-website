@@ -17,10 +17,12 @@ http://localhost:8080/api
   {
     "email": "admin@example.com",
     "password": "your_password",
-    "adminPass": "your_admin_password_from_env"
+    "admin_pass": "your_admin_password_from_env"
   }
   ```
 - **Response**: Returns JWT token for authenticated requests
+- **Wrong login**: 401 with one message for every reason. After 10 wrong tries in 15 minutes a visitor gets 429
+- The first login on an empty database creates the account. After that an unknown email is a wrong login
 
 ## JWT Protection
 All write operations (POST, PUT, DELETE) require JWT authentication.
@@ -96,8 +98,8 @@ Authorization: Bearer <your_jwt_token>
 Drafts of social posts wait here until the owner approves, denies or asks for a change on the admin site (`/admin/content`). The routes exist only when `JWT_SECRET` and `ADMIN_PASS` are both set.
 
 ### Owner (admin login, JWT)
-- **GET** `/api/review/posts` - Every post on the desk with its current status
-- **PUT** `/api/review/posts/:id/decision` - Body `{"status": "approved|denied|changes|pending", "comment": "...", "revision": "..."}`. Returns 409 when the post changed after it was opened. A decision counts only for the revision it was made on.
+- **GET** `/api/review/posts` - Every post on the desk with its current status, and the `media_token` that opens the media
+- **PUT** `/api/review/posts/:id/decision` - Body `{"status": "approved|denied|changes|pending", "comment": "...", "revision": "...", "previous": "<decided_at on screen, or empty>"}`. Returns 409 when the post or its answer changed after it was opened. `previous` may be left out. A decision counts only for the revision it was made on.
 
 ### Sync client (`X-Review-Key` header)
 - **GET** `/api/review/decisions` - Status, comment and history per post
@@ -107,7 +109,7 @@ Drafts of social posts wait here until the owner approves, denies or asks for a 
 - **PUT** `/api/review/media/:hash` - Raw image or MP4, up to 4 MB, stored under its SHA-256
 
 ### No login
-- **GET** `/api/review/media/:hash` - The file. An `<img>` cannot send a token, so the unguessable hash is the address. Only the signed-in list shows it
+- **GET** `/api/review/media/:hash?t=<media_token>` - The file. An `<img>` cannot send a header, so the list hands out a signed pass (`media_token`) that lasts one to two days. The sync client can use its key instead
 
 ## Design Decisions
 

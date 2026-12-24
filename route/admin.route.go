@@ -7,7 +7,7 @@ import (
 )
 
 func SetupAdminRoutes(router fiber.Router, adminPass string, jwtSecret string) {
-	router.Post("/admin/auth", func(c *fiber.Ctx) error {
+	router.Post("/admin/auth", middleware.LoginLimit(), func(c *fiber.Ctx) error {
 		return controller.AdminRegisterAndLogin(c, adminPass, jwtSecret)
 	})
 

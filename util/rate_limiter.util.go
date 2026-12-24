@@ -10,11 +10,9 @@ import (
 
 func SetupCRUDAPILimiter(logger *slog.Logger) fiber.Handler {
 	CrudAPILimiter := limiter.New(limiter.Config{
-		Max:        120,
-		Expiration: 1 * time.Minute,
-		KeyGenerator: func(c *fiber.Ctx) string {
-			return c.IP()
-		},
+		Max:          120,
+		Expiration:   1 * time.Minute,
+		KeyGenerator: ClientIP,
 		LimitReached: func(c *fiber.Ctx) error {
 			logger.Warn("CRUD API rate limit hit",
 				"ip", c.IP(),
@@ -32,11 +30,9 @@ func SetupCRUDAPILimiter(logger *slog.Logger) fiber.Handler {
 
 func SetupExternalAPILimiter(logger *slog.Logger) fiber.Handler {
 	ExternalAPILimiter := limiter.New(limiter.Config{
-		Max:        120,
-		Expiration: 1 * time.Minute,
-		KeyGenerator: func(c *fiber.Ctx) string {
-			return c.IP()
-		},
+		Max:          120,
+		Expiration:   1 * time.Minute,
+		KeyGenerator: ClientIP,
 		LimitReached: func(c *fiber.Ctx) error {
 			logger.Warn("External API rate limit hit",
 				"ip", c.IP(),
