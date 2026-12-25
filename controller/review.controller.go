@@ -367,6 +367,7 @@ func (r ReviewController) GetMedia(c *fiber.Ctx) error {
 	if err := body.next(); err != nil { // while an error can still be told
 		slog.Error("review media", "error", err)
 		c.Response().Header.Del(fiber.HeaderContentRange)
+		c.Set(fiber.HeaderCacheControl, "no-store") // or the browser keeps the error as long as the video
 		return c.SendStatus(fiber.StatusInternalServerError)
 	}
 	return c.SendStream(body, body.left)

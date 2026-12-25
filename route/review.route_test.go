@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -466,6 +467,31 @@ func TestReviewMediaInParts(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// brokenParts is a database that fails when a part of a video is read.
+type brokenParts struct{ *memoryStore }
+
+func (b brokenParts) GetMedia(ctx context.Context, hash string) (*models.ReviewMediaFile, error) {
+	f, err := b.memoryStore.GetMedia(ctx, hash)
+	if err == nil && len(f.Parts) == 0 {
+		return nil, errors.New("the database did not answer")
+	}
+	return f, err
+}
+
+func TestReviewMediaErrorIsNotKept(t *testing.T) {
+	store := &memoryStore{media: map[string]models.ReviewMediaFile{
+		"part": {Hash: "part", Data: []byte("abc")},
+	}}
+	hash := digest([]byte("list"))
+	store.media[hash] = models.ReviewMediaFile{Hash: hash, Type: "video/mp4", Parts: []models.ReviewMediaPart{{Hash: "part", Size: 3}}}
+	d := newDesk(t, brokenParts{store}, testConfig())
+	code, _, res, _ := d.call("GET", d.media(hash), nil, "Range", "bytes=0-")
+	d.want("a video whose part cannot be read", code, 500)
+	if got := res.Header.Get("Cache-Control"); got != "no-store" || res.Header.Get("Content-Range") != "" {
+		t.Fatalf("the browser may keep the error: %q, %q", got, res.Header.Get("Content-Range"))
 	}
 }
 
