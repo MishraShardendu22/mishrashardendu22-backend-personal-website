@@ -354,9 +354,9 @@ func TestReviewMediaInParts(t *testing.T) {
 	for name, store := range stores(t) {
 		t.Run(name, func(t *testing.T) {
 			d := newDesk(t, store, testConfig())
-			whole := make([]byte, 5<<20)
+			whole := make([]byte, 18<<20)
 			for i := range whole {
-				whole[i] = byte(i ^ i>>8 ^ i>>16) // no two parts are the same
+				whole[i] = byte(i ^ i>>8 ^ i>>16 ^ i>>21) // no two parts are the same
 			}
 			var hashes []string
 			for part := range slices.Chunk(whole, 2<<20) {
@@ -396,10 +396,11 @@ func TestReviewMediaInParts(t *testing.T) {
 				{"", 0, size - 1, 200},
 				{"bytes=0-1", 0, 1, 206},
 				{fmt.Sprintf("bytes=0-%d", size-1), 0, size - 1, 206},
-				{"bytes=0-", 0, 4<<20 - 1, 206},
+				{"bytes=0-", 0, 16<<20 - 1, 206},
 				{"bytes=2097151-2097152", 2097151, 2097152, 206},
 				{"bytes=2097152-4194303", 2097152, 4194303, 206},
 				{"bytes=4500000-", 4500000, size - 1, 206},
+				{"bytes=2097152-", 2097152, size - 1, 206},
 				{"bytes=-10", size - 10, size - 1, 206},
 			} {
 				code, _, res, raw := d.call("GET", d.media(hash), nil, "Range", tc.header)
@@ -434,7 +435,7 @@ func TestReviewMediaInParts(t *testing.T) {
 
 			code, out = d.client("GET", "/usage", nil)
 			d.want("usage", code, 200)
-			if u := out["data"].(map[string]any); u["media_files"] != float64(4) || u["media_bytes"].(float64) < float64(size) || u["total_bytes"].(float64) < float64(size) {
+			if u := out["data"].(map[string]any); u["media_files"] != float64(len(hashes)+1) || u["media_bytes"].(float64) < float64(size) || u["total_bytes"].(float64) < float64(size) {
 				t.Fatalf("usage: %v", u)
 			}
 			code, _ = d.owner("GET", "/usage", nil)
@@ -458,7 +459,7 @@ func TestReviewMediaInParts(t *testing.T) {
 			for _, step := range []struct {
 				ids  []string
 				want float64
-			}{{[]string{}, 0}, {[]string{"D1-YT"}, 4}} {
+			}{{[]string{}, 0}, {[]string{"D1-YT"}, float64(len(hashes) + 1)}} {
 				_, out = d.client("POST", "/remove", map[string]any{"ids": step.ids})
 				if n := out["data"].(map[string]any)["media"]; n != step.want {
 					t.Fatalf("cleanup removed %v files, want %v", n, step.want)

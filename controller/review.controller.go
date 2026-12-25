@@ -47,7 +47,7 @@ const (
 	reviewMaxParts  = 500
 	// reviewOpenRange limits the answer to "from here to the end". A player asks
 	// for more when it needs more, so nobody holds a long answer open.
-	reviewOpenRange = 4 << 20
+	reviewOpenRange = 16 << 20
 )
 
 // ReviewStore is the storage the review desk needs.
@@ -372,36 +372,64 @@ func (r ReviewController) GetMedia(c *fiber.Ctx) error {
 	return c.SendStream(body, body.left)
 }
 
-// partReader reads a range of a video that is stored in parts. It holds one part
-// at a time, so the length of a video does not matter to the server's memory.
+// partReader reads a range of a video that is stored in parts. While one part is
+// sent it loads the next one, because the database is slower than the visitor. It
+// never holds more than these two, whatever the length of the video.
 type partReader struct {
 	store ReviewStore
 	parts []models.ReviewMediaPart
 	skip  int // bytes to leave out before the first one that is wanted
 	left  int // bytes still to send
 	buf   []byte
+	ahead chan loadedPart
 	conn  net.Conn
 }
 
-func (p *partReader) next() error {
-	for len(p.parts) > 0 && p.skip >= p.parts[0].Size {
-		p.skip -= p.parts[0].Size
-		p.parts = p.parts[1:]
-	}
+type loadedPart struct {
+	data []byte
+	err  error
+}
+
+// load starts to read the next part.
+func (p *partReader) load() {
+	p.ahead = make(chan loadedPart, 1) // so nothing waits forever when the visitor leaves
 	if len(p.parts) == 0 {
-		return io.ErrUnexpectedEOF
+		p.ahead <- loadedPart{err: io.ErrUnexpectedEOF}
+		return
 	}
-	// The handler has returned by now, so its context cannot be used.
-	ctx, cancel := context.WithTimeout(context.Background(), reviewTimeout)
-	defer cancel()
-	f, err := p.store.GetMedia(ctx, p.parts[0].Hash)
-	if err != nil {
-		return err
+	go func(part models.ReviewMediaPart, out chan<- loadedPart) {
+		// The handler has returned by now, so its context cannot be used.
+		ctx, cancel := context.WithTimeout(context.Background(), reviewTimeout)
+		defer cancel()
+		f, err := p.store.GetMedia(ctx, part.Hash)
+		if err == nil && len(f.Data) != part.Size {
+			err = fmt.Errorf("part %s has %d bytes, want %d", part.Hash, len(f.Data), part.Size)
+		}
+		if err != nil {
+			out <- loadedPart{err: err}
+			return
+		}
+		out <- loadedPart{data: f.Data}
+	}(p.parts[0], p.ahead)
+	p.parts = p.parts[1:]
+}
+
+func (p *partReader) next() error {
+	if p.ahead == nil {
+		for len(p.parts) > 0 && p.skip >= p.parts[0].Size {
+			p.skip -= p.parts[0].Size
+			p.parts = p.parts[1:]
+		}
+		p.load()
 	}
-	if len(f.Data) != p.parts[0].Size {
-		return fmt.Errorf("part %s has %d bytes, want %d", p.parts[0].Hash, len(f.Data), p.parts[0].Size)
+	got := <-p.ahead
+	if got.err != nil {
+		return got.err
 	}
-	p.buf, p.skip, p.parts = f.Data[p.skip:], 0, p.parts[1:]
+	p.buf, p.skip = got.data[p.skip:], 0
+	if len(p.buf) < p.left {
+		p.load()
+	}
 	// The server's write limit is meant for a whole answer. Here it counts per part.
 	return p.conn.SetWriteDeadline(time.Now().Add(reviewWriteTime))
 }
