@@ -1,9 +1,6 @@
 package middleware
 
 import (
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/hex"
 	"strings"
 
 	"github.com/gofiber/fiber/v2"
@@ -17,12 +14,7 @@ const (
 // ValidReviewKey checks the sync client's key. The server only knows the
 // SHA-256 of a random 256-bit key, so the stored value is useless to a reader.
 func ValidReviewKey(c *fiber.Ctx, keyHash string) bool {
-	want, err := hex.DecodeString(keyHash)
-	if err != nil || len(want) != sha256.Size {
-		return false
-	}
-	got := sha256.Sum256([]byte(c.Get(ReviewKeyHeader)))
-	return subtle.ConstantTimeCompare(got[:], want) == 1
+	return validKey(c.Get(ReviewKeyHeader), keyHash)
 }
 
 func ReviewKeyMiddleware(keyHash string) fiber.Handler {

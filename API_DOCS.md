@@ -112,6 +112,13 @@ Drafts of social posts wait here until the owner approves, denies or asks for a 
 ### No login
 - **GET** `/api/review/media/:hash?t=<media_token>` - The file. An `<img>` cannot send a header, so the list hands out a signed pass (`media_token`) that lasts one to two days. The sync client can use its key instead. Supports `Range`. A video in parts answers an open range (`bytes=n-`) with at most 4 MB, and the player asks for the rest
 
+## Claude Usage API
+
+The running total of Claude Code usage shown on the portfolio's `/claude` page. MongoDB holds one record (`claude_usage`, `_id: "total"`), updated in place every night.
+
+- **GET** `/api/claude/usage` - Public. Totals, tokens per model and usage per day. 404 until the first update
+- **PUT** `/api/claude/usage` - `X-Usage-Key` header. Body `{"previous": "<updatedAt of the record it adds to, or null>", "usage": {...}}`. Returns 409 when the stored record is not `previous`, and 422 when the update would lower anything already counted. The server computes `totals.tokens`
+
 ## Design Decisions
 
 ### Why No Delete for Experience?
