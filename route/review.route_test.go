@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -102,6 +103,7 @@ func (m *memoryStore) MissingMedia(_ context.Context, hashes []string) ([]string
 
 func (m *memoryStore) PutMedia(_ context.Context, f models.ReviewMediaFile) error {
 	f.Hash, f.Type, f.Data = strings.Clone(f.Hash), strings.Clone(f.Type), bytes.Clone(f.Data)
+	f.Parts = slices.Clone(f.Parts)
 	m.media[f.Hash] = f
 	return nil
 }
@@ -115,6 +117,26 @@ func (m *memoryStore) GetMedia(_ context.Context, hash string) (*models.ReviewMe
 }
 
 func (m *memoryStore) PruneMedia(context.Context) (int64, error) { return 0, nil }
+
+func (m *memoryStore) MediaSizes(_ context.Context, hashes []string) (map[string]int, error) {
+	out := map[string]int{}
+	for _, h := range hashes {
+		if f, ok := m.media[h]; ok && len(f.Data) > 0 {
+			out[h] = len(f.Data)
+		}
+	}
+	return out, nil
+}
+
+func (m *memoryStore) Usage(context.Context) (models.ReviewUsage, error) {
+	u := models.ReviewUsage{Databases: 1}
+	for _, f := range m.media {
+		u.MediaFiles++
+		u.MediaBytes += int64(len(f.Data))
+	}
+	u.TotalBytes = u.MediaBytes
+	return u, nil
+}
 
 type desk struct {
 	t     *testing.T
@@ -322,6 +344,126 @@ func TestReviewMedia(t *testing.T) {
 			d.client("POST", "/remove", map[string]any{"ids": []string{}})
 			code, _, _, _ = d.call("GET", d.media(hash), nil)
 			d.want("fresh media after cleanup", code, 200)
+		})
+	}
+}
+
+// A video in parts must look like one file to the player.
+func TestReviewMediaInParts(t *testing.T) {
+	const partsType = "application/vnd.review.parts+json"
+	for name, store := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			d := newDesk(t, store, testConfig())
+			whole := make([]byte, 5<<20)
+			for i := range whole {
+				whole[i] = byte(i ^ i>>8 ^ i>>16) // no two parts are the same
+			}
+			var hashes []string
+			for part := range slices.Chunk(whole, 2<<20) {
+				hashes = append(hashes, digest(part))
+			}
+			list, _ := json.Marshal(map[string]any{"type": "video/mp4", "parts": hashes})
+			hash := digest(list)
+
+			code, _ := d.client("PUT", "/media/"+hash, list, "Content-Type", partsType)
+			d.want("the list before its parts", code, 400)
+			i := 0
+			for part := range slices.Chunk(whole, 2<<20) {
+				code, _ = d.client("PUT", "/media/"+hashes[i], part, "Content-Type", "application/octet-stream")
+				d.want("a part", code, 201)
+				i++
+			}
+			code, _ = d.client("PUT", "/media/"+hash, list, "Content-Type", partsType)
+			d.want("the list", code, 201)
+			for what, bad := range map[string]string{
+				"no parts": `{"type":"video/mp4","parts":[]}`, "html": `{"type":"text/html","parts":["` + hashes[0] + `"]}`,
+				"a list of lists": `{"type":"video/mp4","parts":["` + hash + `"]}`, "nonsense": `x`,
+			} {
+				code, _ = d.client("PUT", "/media/"+digest([]byte(bad)), []byte(bad), "Content-Type", partsType)
+				d.want(what, code, 400)
+			}
+			_, out := d.client("POST", "/media/missing", map[string]any{"hashes": append([]string{hash}, hashes...)})
+			if m := out["data"].(map[string]any)["missing"].([]any); len(m) != 0 {
+				t.Fatalf("missing after upload: %v", m)
+			}
+
+			size := len(whole)
+			for _, tc := range []struct {
+				header   string
+				from, to int // to is the last byte
+				code     int
+			}{
+				{"", 0, size - 1, 200},
+				{"bytes=0-1", 0, 1, 206},
+				{fmt.Sprintf("bytes=0-%d", size-1), 0, size - 1, 206},
+				{"bytes=0-", 0, 4<<20 - 1, 206},
+				{"bytes=2097151-2097152", 2097151, 2097152, 206},
+				{"bytes=2097152-4194303", 2097152, 4194303, 206},
+				{"bytes=4500000-", 4500000, size - 1, 206},
+				{"bytes=-10", size - 10, size - 1, 206},
+			} {
+				code, _, res, raw := d.call("GET", d.media(hash), nil, "Range", tc.header)
+				want := ""
+				if tc.code == 206 {
+					want = fmt.Sprintf("bytes %d-%d/%d", tc.from, tc.to, size)
+				}
+				if code != tc.code || !bytes.Equal(raw, whole[tc.from:tc.to+1]) || res.Header.Get("Content-Range") != want ||
+					res.Header.Get("Content-Type") != "video/mp4" || res.ContentLength != int64(tc.to-tc.from+1) {
+					t.Errorf("Range %q: %d, %d bytes, %q %q", tc.header, code, len(raw), res.Header.Get("Content-Range"), res.Header.Get("Content-Type"))
+				}
+			}
+			code, _, _, _ = d.call("GET", d.media(hash), nil, "Range", fmt.Sprintf("bytes=%d-", size))
+			d.want("a range past the end", code, 416)
+			code, _, res, raw := d.call("HEAD", d.media(hash), nil)
+			if code != 200 || len(raw) != 0 || res.ContentLength != int64(size) {
+				t.Errorf("HEAD: %d, %d bytes, length %d", code, len(raw), res.ContentLength)
+			}
+			code, _, _, _ = d.call("GET", "/media/"+hash, nil)
+			d.want("a video without a pass", code, 401)
+
+			// Its length and what the real file is reach the page.
+			p := post("D1-YT", "r1")
+			p["media"] = []map[string]any{{"kind": "video", "hash": hash, "width": 1920, "height": 1080, "seconds": 291.8, "original": "3840 × 2160"}}
+			code, _ = d.client("POST", "/sync", map[string]any{"posts": []any{p}})
+			d.want("sync", code, 200)
+			_, out = d.owner("GET", "/posts", nil)
+			m := onlyPost(t, out)["media"].([]any)[0].(map[string]any)
+			if m["seconds"] != 291.8 || m["original"] != "3840 × 2160" {
+				t.Fatalf("media: %v", m)
+			}
+
+			code, out = d.client("GET", "/usage", nil)
+			d.want("usage", code, 200)
+			if u := out["data"].(map[string]any); u["media_files"] != float64(4) || u["media_bytes"].(float64) < float64(size) || u["total_bytes"].(float64) < float64(size) {
+				t.Fatalf("usage: %v", u)
+			}
+			code, _ = d.owner("GET", "/usage", nil)
+			d.want("usage with the admin login", code, 401)
+
+			mongo, ok := store.(database.MongoReviewStore)
+			if !ok {
+				return
+			}
+			// Old files go, but not the parts of a video that a post still shows.
+			for _, h := range append([]string{hash}, hashes...) {
+				f, err := mongo.GetMedia(context.Background(), h)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.CreatedAt = time.Now().Add(-2 * time.Hour)
+				if err := mongo.PutMedia(context.Background(), *f); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, step := range []struct {
+				ids  []string
+				want float64
+			}{{[]string{}, 0}, {[]string{"D1-YT"}, 4}} {
+				_, out = d.client("POST", "/remove", map[string]any{"ids": step.ids})
+				if n := out["data"].(map[string]any)["media"]; n != step.want {
+					t.Fatalf("cleanup removed %v files, want %v", n, step.want)
+				}
+			}
 		})
 	}
 }

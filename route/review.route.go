@@ -36,6 +36,7 @@ func SetupReviewRoutes(router fiber.Router, store controller.ReviewStore, config
 	g.Get("/decisions", client, r.Decisions)
 	g.Post("/sync", client, r.Sync)
 	g.Post("/remove", client, r.Remove)
+	g.Get("/usage", client, r.Usage)
 	g.Post("/media/missing", client, r.MissingMedia)
 	g.Put("/media/:hash", client, r.PutMedia)
 }

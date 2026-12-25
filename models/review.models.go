@@ -23,6 +23,10 @@ type ReviewMedia struct {
 	Width  int    `bson:"width" json:"width"`
 	Height int    `bson:"height" json:"height"`
 	Part   int    `bson:"part,omitempty" json:"part,omitempty"` // which post of a thread shows it, from 0
+	// Seconds is the full length of a video, and Original says in words what the
+	// real file is, because the desk only shows a smaller copy.
+	Seconds  float64 `bson:"seconds,omitempty" json:"seconds,omitempty"`
+	Original string  `bson:"original,omitempty" json:"original,omitempty"`
 }
 
 type ReviewText struct {
@@ -82,9 +86,36 @@ func (p ReviewPost) Status() string {
 	return p.Decision.Status
 }
 
+// ReviewMediaFile is one stored file. A video that is too big for one document
+// has Parts instead of Data: the files that make it up, in order.
 type ReviewMediaFile struct {
-	Hash      string    `bson:"_id"`
-	Type      string    `bson:"type"`
-	Data      []byte    `bson:"data"`
-	CreatedAt time.Time `bson:"created_at"`
+	Hash      string            `bson:"_id"`
+	Type      string            `bson:"type"`
+	Data      []byte            `bson:"data,omitempty"`
+	Parts     []ReviewMediaPart `bson:"parts,omitempty"`
+	CreatedAt time.Time         `bson:"created_at"`
+}
+
+// Size is the length of the whole file in bytes.
+func (f ReviewMediaFile) Size() int {
+	n := len(f.Data)
+	for _, p := range f.Parts {
+		n += p.Size
+	}
+	return n
+}
+
+type ReviewMediaPart struct {
+	Hash string `bson:"hash"`
+	Size int    `bson:"size"`
+}
+
+// ReviewUsage is how much room the desk and the whole database server use. The
+// free server stops all writes when it is full, the portfolio's too.
+type ReviewUsage struct {
+	MediaFiles int64 `json:"media_files"`
+	MediaBytes int64 `json:"media_bytes"`
+	TotalBytes int64 `json:"total_bytes"` // data and indexes of every database that could be read
+	Databases  int   `json:"databases"`
+	Unread     int   `json:"unread"` // databases that exist but could not be measured
 }

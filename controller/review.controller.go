@@ -4,9 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"regexp"
 	"strconv"
 	"strings"
@@ -25,6 +28,7 @@ const (
 	reviewMaxPosts   = 100
 	reviewMaxHashes  = 2000
 	reviewTimeout    = 20 * time.Second
+	reviewWriteTime  = 2 * time.Minute // for one part of a video. A player stops reading when it has enough
 )
 
 var (
@@ -33,7 +37,17 @@ var (
 	reviewDatePattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 	reviewMediaTypes  = map[string]bool{
 		"image/webp": true, "image/png": true, "image/jpeg": true, "video/mp4": true,
+		"application/octet-stream": true, // one part of a video
 	}
+)
+
+const (
+	// reviewPartsType marks an upload that is not a file but the list of parts of one.
+	reviewPartsType = "application/vnd.review.parts+json"
+	reviewMaxParts  = 500
+	// reviewOpenRange limits the answer to "from here to the end". A player asks
+	// for more when it needs more, so nobody holds a long answer open.
+	reviewOpenRange = 4 << 20
 )
 
 // ReviewStore is the storage the review desk needs.
@@ -45,7 +59,9 @@ type ReviewStore interface {
 	MissingMedia(ctx context.Context, hashes []string) ([]string, error)
 	PutMedia(ctx context.Context, f models.ReviewMediaFile) error
 	GetMedia(ctx context.Context, hash string) (*models.ReviewMediaFile, error)
+	MediaSizes(ctx context.Context, hashes []string) (map[string]int, error)
 	PruneMedia(ctx context.Context) (int64, error)
+	Usage(ctx context.Context) (models.ReviewUsage, error)
 }
 
 type ReviewController struct {
@@ -243,7 +259,7 @@ func (r ReviewController) MissingMedia(c *fiber.Ctx) error {
 func (r ReviewController) PutMedia(c *fiber.Ctx) error {
 	hash := c.Params("hash")
 	kind := c.Get(fiber.HeaderContentType)
-	if !reviewHashPattern.MatchString(hash) || !reviewMediaTypes[kind] {
+	if !reviewHashPattern.MatchString(hash) || (!reviewMediaTypes[kind] && kind != reviewPartsType) {
 		return util.ResponseAPI(c, fiber.StatusBadRequest, "Unknown media type or bad hash", nil, "")
 	}
 	sum := sha256.Sum256(c.Body())
@@ -253,10 +269,55 @@ func (r ReviewController) PutMedia(c *fiber.Ctx) error {
 	ctx, cancel := reviewContext(c)
 	defer cancel()
 	f := models.ReviewMediaFile{Hash: hash, Type: kind, Data: c.Body(), CreatedAt: time.Now().UTC()}
+	if kind == reviewPartsType {
+		var why string
+		var err error
+		if f.Type, f.Parts, why, err = r.readParts(ctx, c.Body()); err != nil {
+			return reviewFail(c, err)
+		} else if why != "" {
+			return util.ResponseAPI(c, fiber.StatusBadRequest, why, nil, "")
+		}
+		f.Data = nil
+	}
 	if err := r.Store.PutMedia(ctx, f); err != nil {
 		return reviewFail(c, err)
 	}
 	return util.ResponseAPI(c, fiber.StatusCreated, "Media saved", nil, "")
+}
+
+// readParts checks a list of parts. Every part must be here already, so the desk
+// never points at a video with a hole in it. The sizes come from the stored
+// files, not from the caller.
+func (r ReviewController) readParts(ctx context.Context, body []byte) (kind string, parts []models.ReviewMediaPart, why string, err error) {
+	var req struct {
+		Type  string   `json:"type"`
+		Parts []string `json:"parts"`
+	}
+	if json.Unmarshal(body, &req) != nil || req.Type != "video/mp4" || len(req.Parts) == 0 || len(req.Parts) > reviewMaxParts {
+		return "", nil, fmt.Sprintf("Send the type video/mp4 and 1 to %d parts", reviewMaxParts), nil
+	}
+	sizes, err := r.Store.MediaSizes(ctx, req.Parts)
+	if err != nil {
+		return "", nil, "", err
+	}
+	for _, h := range req.Parts {
+		if sizes[h] == 0 {
+			return "", nil, "Upload every part first", nil
+		}
+		parts = append(parts, models.ReviewMediaPart{Hash: h, Size: sizes[h]})
+	}
+	return req.Type, parts, "", nil
+}
+
+// Usage tells the sync client how full the database is, before it uploads more.
+func (r ReviewController) Usage(c *fiber.Ctx) error {
+	ctx, cancel := reviewContext(c)
+	defer cancel()
+	u, err := r.Store.Usage(ctx)
+	if err != nil {
+		return reviewFail(c, err)
+	}
+	return util.ResponseAPI(c, fiber.StatusOK, "Measured", u, "")
 }
 
 // GetMedia sends one draft picture or video. ReviewMediaMiddleware guards it.
@@ -281,16 +342,83 @@ func (r ReviewController) GetMedia(c *fiber.Ctx) error {
 	c.Set("X-Robots-Tag", "noindex")
 	c.Set(fiber.HeaderAcceptRanges, "bytes")
 
-	start, end, partial, ok := byteRange(c.Get(fiber.HeaderRange), len(f.Data))
+	header, size := c.Get(fiber.HeaderRange), f.Size()
+	start, end, partial, ok := byteRange(header, size)
 	if !ok {
-		c.Set(fiber.HeaderContentRange, fmt.Sprintf("bytes */%d", len(f.Data)))
+		c.Set(fiber.HeaderContentRange, fmt.Sprintf("bytes */%d", size))
 		return c.SendStatus(fiber.StatusRequestedRangeNotSatisfiable)
 	}
-	if partial {
-		c.Set(fiber.HeaderContentRange, fmt.Sprintf("bytes %d-%d/%d", start, end, len(f.Data)))
-		return c.Status(fiber.StatusPartialContent).Send(f.Data[start : end+1])
+	if partial && len(f.Parts) > 0 && strings.HasSuffix(header, "-") {
+		end = min(end, start+reviewOpenRange-1)
 	}
-	return c.Send(f.Data)
+	if partial {
+		c.Status(fiber.StatusPartialContent)
+		c.Set(fiber.HeaderContentRange, fmt.Sprintf("bytes %d-%d/%d", start, end, size))
+	}
+	if len(f.Parts) == 0 {
+		return c.Send(f.Data[start : end+1])
+	}
+	if c.Method() == fiber.MethodHead {
+		c.Response().SkipBody = true
+		c.Response().Header.SetContentLength(end - start + 1)
+		return nil
+	}
+	body := &partReader{store: r.Store, parts: f.Parts, skip: start, left: end - start + 1, conn: c.Context().Conn()}
+	if err := body.next(); err != nil { // while an error can still be told
+		slog.Error("review media", "error", err)
+		c.Response().Header.Del(fiber.HeaderContentRange)
+		return c.SendStatus(fiber.StatusInternalServerError)
+	}
+	return c.SendStream(body, body.left)
+}
+
+// partReader reads a range of a video that is stored in parts. It holds one part
+// at a time, so the length of a video does not matter to the server's memory.
+type partReader struct {
+	store ReviewStore
+	parts []models.ReviewMediaPart
+	skip  int // bytes to leave out before the first one that is wanted
+	left  int // bytes still to send
+	buf   []byte
+	conn  net.Conn
+}
+
+func (p *partReader) next() error {
+	for len(p.parts) > 0 && p.skip >= p.parts[0].Size {
+		p.skip -= p.parts[0].Size
+		p.parts = p.parts[1:]
+	}
+	if len(p.parts) == 0 {
+		return io.ErrUnexpectedEOF
+	}
+	// The handler has returned by now, so its context cannot be used.
+	ctx, cancel := context.WithTimeout(context.Background(), reviewTimeout)
+	defer cancel()
+	f, err := p.store.GetMedia(ctx, p.parts[0].Hash)
+	if err != nil {
+		return err
+	}
+	if len(f.Data) != p.parts[0].Size {
+		return fmt.Errorf("part %s has %d bytes, want %d", p.parts[0].Hash, len(f.Data), p.parts[0].Size)
+	}
+	p.buf, p.skip, p.parts = f.Data[p.skip:], 0, p.parts[1:]
+	// The server's write limit is meant for a whole answer. Here it counts per part.
+	return p.conn.SetWriteDeadline(time.Now().Add(reviewWriteTime))
+}
+
+func (p *partReader) Read(b []byte) (int, error) {
+	if p.left == 0 {
+		return 0, io.EOF
+	}
+	if len(p.buf) == 0 {
+		if err := p.next(); err != nil {
+			slog.Error("review media", "error", err)
+			return 0, err
+		}
+	}
+	n := copy(b, p.buf[:min(len(p.buf), p.left)])
+	p.buf, p.left = p.buf[n:], p.left-n
+	return n, nil
 }
 
 // byteRange reads a single "bytes=a-b" range. Safari refuses to play a video

@@ -142,6 +142,66 @@ func (s MongoReviewStore) GetMedia(ctx context.Context, hash string) (*models.Re
 	return &f, nil
 }
 
+// MediaSizes returns the size of each of these files that is stored whole.
+func (s MongoReviewStore) MediaSizes(ctx context.Context, hashes []string) (map[string]int, error) {
+	cur, err := s.media().Aggregate(ctx, bson.A{
+		bson.M{"$match": bson.M{"_id": bson.M{"$in": hashes}, "data": bson.M{"$exists": true}}},
+		bson.M{"$project": bson.M{"size": bson.M{"$binarySize": "$data"}}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	var rows []struct {
+		Hash string `bson:"_id"`
+		Size int    `bson:"size"`
+	}
+	if err := cur.All(ctx, &rows); err != nil {
+		return nil, err
+	}
+	out := make(map[string]int, len(rows))
+	for _, r := range rows {
+		out[r.Hash] = r.Size
+	}
+	return out, nil
+}
+
+// Usage measures what the free plan counts: data and indexes, over all databases.
+func (s MongoReviewStore) Usage(ctx context.Context) (models.ReviewUsage, error) {
+	var out models.ReviewUsage
+	own := s.media().Database()
+	var media struct {
+		Count float64 `bson:"count"`
+		Size  float64 `bson:"size"`
+	}
+	if err := own.RunCommand(ctx, bson.D{{Key: "collStats", Value: s.media().Name()}}).Decode(&media); err != nil {
+		return out, err
+	}
+	out.MediaFiles, out.MediaBytes = int64(media.Count), int64(media.Size)
+	names, err := own.Client().ListDatabaseNames(ctx, bson.M{})
+	if err != nil { // this login may only see its own database
+		names, out.Unread = []string{own.Name()}, 1
+	}
+	for _, name := range names {
+		if name == "admin" || name == "local" || name == "config" {
+			continue
+		}
+		var stats struct {
+			DataSize  float64 `bson:"dataSize"`
+			IndexSize float64 `bson:"indexSize"`
+		}
+		if err := own.Client().Database(name).RunCommand(ctx, bson.M{"dbStats": 1}).Decode(&stats); err != nil {
+			if name == own.Name() {
+				return out, err
+			}
+			out.Unread++
+			continue
+		}
+		out.Databases++
+		out.TotalBytes += int64(stats.DataSize + stats.IndexSize)
+	}
+	return out, nil
+}
+
 // PruneMedia drops files no post uses any more. Files from the last hour stay,
 // because a sync uploads media before it saves the posts that point at it.
 func (s MongoReviewStore) PruneMedia(ctx context.Context) (int64, error) {
@@ -153,6 +213,11 @@ func (s MongoReviewStore) PruneMedia(ctx context.Context) (int64, error) {
 		}
 		used = append(used, values...)
 	}
+	parts, err := s.media().Distinct(ctx, "parts.hash", bson.M{"_id": bson.M{"$in": used}})
+	if err != nil {
+		return 0, err
+	}
+	used = append(used, parts...)
 	res, err := s.media().DeleteMany(ctx, bson.M{
 		"_id":        bson.M{"$nin": used},
 		"created_at": bson.M{"$lt": time.Now().UTC().Add(-time.Hour)},

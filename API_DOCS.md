@@ -106,10 +106,11 @@ Drafts of social posts wait here until the owner approves, denies or asks for a 
 - **POST** `/api/review/sync` - Add or update up to 100 posts. Never touches decisions
 - **POST** `/api/review/remove` - Body `{"ids": [...]}`. Removes finished posts and media nothing uses any more
 - **POST** `/api/review/media/missing` - Body `{"hashes": [...]}`. Which files still need an upload
-- **PUT** `/api/review/media/:hash` - Raw image or MP4, up to 4 MB, stored under its SHA-256
+- **PUT** `/api/review/media/:hash` - Raw image or MP4, up to 4 MB, stored under its SHA-256. A bigger MP4 goes up in parts: each part as `application/octet-stream`, then the list `{"type": "video/mp4", "parts": ["<hash>", ...]}` as `application/vnd.review.parts+json`, stored under the SHA-256 of the list. It reads back as one file
+- **GET** `/api/review/usage` - Bytes of media and of the whole database server, so the client can stop before the free plan is full
 
 ### No login
-- **GET** `/api/review/media/:hash?t=<media_token>` - The file. An `<img>` cannot send a header, so the list hands out a signed pass (`media_token`) that lasts one to two days. The sync client can use its key instead
+- **GET** `/api/review/media/:hash?t=<media_token>` - The file. An `<img>` cannot send a header, so the list hands out a signed pass (`media_token`) that lasts one to two days. The sync client can use its key instead. Supports `Range`. A video in parts answers an open range (`bytes=n-`) with at most 4 MB, and the player asks for the rest
 
 ## Design Decisions
 
