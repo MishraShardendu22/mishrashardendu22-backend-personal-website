@@ -12,6 +12,7 @@ type Config struct {
 	AdminPass        string
 	JWT_SECRET       string
 	ReviewKeyHash    string
+	UsageKeyHash     string
 }
 
 type TestModel struct {

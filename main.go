@@ -30,6 +30,10 @@ import (
 // secret: it can check the key but not produce it. REVIEW_KEY_SHA256 overrides it.
 const defaultReviewKeySHA256 = "2dc94358ded0a2cb0231b2c051d7c4b70414054134d011ff7d9a10ecc41a51c6"
 
+// defaultUsageKeySHA256 is the same kind of digest for the job that updates the
+// Claude Code usage. USAGE_KEY_SHA256 overrides it.
+const defaultUsageKeySHA256 = "54fc97aa992b0fe6b866901f3dd00bab7867ff6b6bd32d590d2b318e5a333341"
+
 func loadConfig() *models.Config {
 	config := &models.Config{
 		Port:             util.GetEnv("PORT", "5000"),
@@ -41,6 +45,7 @@ func loadConfig() *models.Config {
 		AdminPass:        util.GetEnv("ADMIN_PASS", ""),
 		JWT_SECRET:       util.GetEnv("JWT_SECRET", ""),
 		ReviewKeyHash:    util.GetEnv("REVIEW_KEY_SHA256", defaultReviewKeySHA256),
+		UsageKeyHash:     util.GetEnv("USAGE_KEY_SHA256", defaultUsageKeySHA256),
 	}
 	return config
 }
@@ -229,6 +234,7 @@ func SetUpRoutes(app *fiber.App, logger *slog.Logger, config *models.Config) {
 
 	crudGroup := app.Group("/api", util.SetupCRUDAPILimiter(logger))
 	route.SetupSearchRoutes(crudGroup)
+	route.SetupUsageRoutes(crudGroup, database.MongoUsageStore{}, config.UsageKeyHash)
 
 	statsGroup := app.Group("/api", util.SetupExternalAPILimiter(logger))
 	route.SetupStatsRoutes(statsGroup)
